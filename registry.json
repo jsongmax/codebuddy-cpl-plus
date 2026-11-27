@@ -5,12 +5,12 @@
       "id": "workbuddy",
       "name": "CodeBuddy Intl CPA",
       "description": "Tencent CodeBuddy OAuth provider for CLIProxyAPI, built for Global (Intl) accounts. Daily 30-credit reward via the growth centre on Global accounts, in-plugin 429/code-6004 failover, per-request credit and token log with panel, hidden upstream models (incl. live-verified gpt-6-astra), Intl realm routing, CN daily check-in, Global one-shot expert trial, credit lifecycle and a CN/Global credits panel.",
-      "author": "zidanefaqih",
+      "author": "jsongmax",
       "version": "0.10.0",
       "release_tag": "v0.10.0",
-      "repository": "https://github.com/zidanefaqih/codebuddy-intl-cpa",
-      "homepage": "https://github.com/zidanefaqih/codebuddy-intl-cpa",
-      "logo": "https://raw.githubusercontent.com/zidanefaqih/codebuddy-intl-cpa/main/logo.png",
+      "repository": "https://github.com/jsongmax/codebuddy-cpl-plus",
+      "homepage": "https://github.com/jsongmax/codebuddy-cpl-plus",
+      "logo": "https://raw.githubusercontent.com/jsongmax/codebuddy-cpl-plus/main/logo.png",
       "license": "MIT",
       "install": {
         "type": "github-release"

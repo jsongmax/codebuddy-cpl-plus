@@ -258,12 +258,12 @@ func buildDashboardEx(force, fetchCredits bool) map[string]any {
 		}(i, f)
 	}
 	wg.Wait()
-	// After refresh (force), run lifecycle so exhaust→disable/delete is immediate.
+	// After refresh (force), run lifecycle so exhaust→disable / recovery→reenable is immediate.
 	var life []map[string]any
 	if force && lifecycleEnabled() {
 		life = reconcileAllAccounts(true)
-		// Drop accounts deleted during reconcile (Global exhaust) and refresh
-		// disabled/exhausted from disk/cache (host list may lag after save).
+		// Refresh live accounts and disabled/exhausted state from disk/cache
+		// after reconcile (host list may lag after save).
 		if files2, err2 := hostAuthList(); err2 == nil {
 			live := make(map[string]struct{}, len(files2))
 			disabledBy := make(map[string]bool, len(files2))

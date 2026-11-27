@@ -303,8 +303,8 @@ confirmed from the host log instead of inferred from credits:
 Management Center → **Config Panel → Advanced → Third-party Plugin Sources**, add one of:
 
 ```
-https://github.com/zidanefaqih/codebuddy-intl-cpa/releases/latest/download/registry.json
-https://raw.githubusercontent.com/zidanefaqih/codebuddy-intl-cpa/main/registry.json
+https://github.com/jsongmax/codebuddy-cpl-plus/releases/latest/download/registry.json
+https://raw.githubusercontent.com/jsongmax/codebuddy-cpl-plus/main/registry.json
 ```
 
 The release-attached copy is stamped by CI and always matches the newest published release.
@@ -316,7 +316,7 @@ Or in the host config (the plugin system is off by default):
 plugins:
   enabled: true
   store-sources:
-    - https://raw.githubusercontent.com/zidanefaqih/codebuddy-intl-cpa/main/registry.json
+    - https://raw.githubusercontent.com/jsongmax/codebuddy-cpl-plus/main/registry.json
 ```
 
 > ⚠️ **If you built the plugin yourself:** a store install records the version under

@@ -83,7 +83,7 @@ import (
 const (
 	providerName  = "workbuddy"
 	authFileName  = "workbuddy.json"
-	pluginLogoURL = "https://raw.githubusercontent.com/zidanefaqih/codebuddy-intl-cpa/main/logo.png"
+	pluginLogoURL = "https://raw.githubusercontent.com/jsongmax/codebuddy-cpl-plus/main/logo.png"
 	// CN chat/auth gateway (iss = codebuddy.cn realm).
 	upstreamBaseCN = "https://copilot.tencent.com"
 	// Global chat/auth gateway (iss = workbuddy.ai realm). APISIX on
@@ -461,12 +461,12 @@ func wbRegistration() registration {
 		Metadata: pluginapi.Metadata{
 			Name:             pluginDisplayName,
 			Version:          version,
-			Author:           "zidanefaqih (based on Sliverkiss/cpa-plugin, itself based on workbuddy by lovingfish)",
-			GitHubRepository: "https://github.com/zidanefaqih/codebuddy-intl-cpa",
+			Author:           "jsongmax (forked from zidanefaqih/codebuddy-intl-cpa, based on Sliverkiss/cpa-plugin & workbuddy by lovingfish)",
+			GitHubRepository: "https://github.com/jsongmax/codebuddy-cpl-plus",
 			Logo:             pluginLogoURL,
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "checkin_auto", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Enable daily auto check-in at 09:00 and 21:00 local time for CN accounts (default true)."},
-				{Name: "lifecycle_auto", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Auto disable CN / delete Global when credits exhausted; re-enable CN after check-in restores credits (default true)."},
+				{Name: "lifecycle_auto", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Auto disable CN / Global accounts when credits are exhausted, and re-enable them once credits are restored (default true)."},
 				{Name: "token_keepalive", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Enable daily access-token refresh at 22:00 local time to prevent Keycloak offline-session expiry (default true)."},
 				{Name: "daily_bonus", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Enable the Global daily credit reward at 08:00/12:00/16:00/20:00 local time: reports one growth activity event so each Global account earns its 30-credit daily Bonus Pack. Idempotent per account per day (default true)."},
 				{Name: "usage_report_url", Type: pluginapi.ConfigFieldTypeString, Description: "Optional override of CPAMP usage import URL (default http://cpa-manager-plus:18317/v0/management/usage/import; also env USAGE_REPORT_URL)."},

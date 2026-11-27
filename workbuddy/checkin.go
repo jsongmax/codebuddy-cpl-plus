@@ -80,7 +80,10 @@ func schedulerLoop(stop chan struct{}) {
 			// Same idea for the Global daily reward. It is idempotent per account
 			// per day, so extra slots only cost a heatmap read once the day is lit.
 			if shouldRunDailyBonusNow(now) && dailyBonusEnabled() {
-				runDailyBonus()
+				sum := runDailyBonus()
+				if lifecycleEnabled() {
+					reconcileGlobalAccounts(sum)
+				}
 			}
 		}
 	}
@@ -88,7 +91,8 @@ func schedulerLoop(stop chan struct{}) {
 
 // runAutoCheckin is the scheduled lifecycle tick (09:00 / 21:00).
 // CN: optional daily check-in, then reconcile (disable exhausted / reenable after credits).
-// Global: no auto trial (one-shot claim is manual only); reconcile may delete exhausted auths.
+// Global: no auto trial (one-shot claim is manual only); reconcile disables exhausted auths
+// and re-enables them once credits return (e.g. daily 30-credit bonus).
 //
 // v0.6.31: per-account work runs concurrently (sem=4) — was serial, so N accounts
 // meant 3N serial HTTP round-trips on the billing API. Matches the pattern used

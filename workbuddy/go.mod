@@ -1,4 +1,4 @@
-module github.com/zidanefaqih/codebuddy-intl-cpa/workbuddy
+module github.com/jsongmax/codebuddy-cpl-plus/workbuddy
 
 go 1.26.0
 

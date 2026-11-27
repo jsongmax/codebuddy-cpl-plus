@@ -48,7 +48,7 @@ test('actual flat API payload renders both versions, notification, time and rele
   assert.match(el('ulastcheck').textContent, /now/);
   assert.doesNotMatch(el('uchangelog').innerHTML, /<script>/);
   el('ugithub').onclick();
-  assert.equal(calls[0][0], 'https://github.com/zidanefaqih/codebuddy-intl-cpa/releases/tag/v0.9.7');
+  assert.equal(calls[0][0], 'https://github.com/jsongmax/codebuddy-cpl-plus/releases/tag/v0.9.7');
 });
 test('equal, older, skipped and failed checks never hide version widget or claim an update', () => {
   for (const payload of [

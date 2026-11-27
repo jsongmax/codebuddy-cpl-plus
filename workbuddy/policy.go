@@ -1,8 +1,9 @@
 // policy.go is the pure decision layer for credit-driven lifecycle actions:
 // given an account's region and current credits, decide whether to disable
-// (CN), delete (Global), re-enable (CN after check-in restores credits), or
-// leave it alone. No I/O happens here — reconcileOneAccount consumes these
-// decisions and applies them via the lifecycle.go authfile helpers.
+// (CN & Global), re-enable (CN & Global once credits return), or leave it
+// alone. Exhausted accounts are never auto-deleted. No I/O happens here —
+// reconcileOneAccount consumes these decisions and applies them via the
+// lifecycle.go authfile helpers.
 package main
 
 import (
@@ -112,20 +113,20 @@ func isSoftRateLimit(status int, body string) bool {
 		strings.Contains(lower, "throttl")
 }
 
-// lifecycleActionFor chooses disable/delete/none from region + credits.
-// Does not consider reenable (that needs disabled flag).
+// lifecycleActionFor chooses disable/none from region + credits.
+// Both CN and Global accounts are disabled (never deleted) when exhausted so
+// Global accounts remain eligible for the daily 30-credit bonus and automatic
+// re-enable. Does not consider reenable (that needs disabled flag).
 func lifecycleActionFor(region string, cr *creditsSummary) lifecycleAction {
+	_ = region
 	if !shouldActOnCredits(cr) {
 		return lifecycleNone
-	}
-	if region == "global" {
-		return lifecycleDelete
 	}
 	return lifecycleDisable
 }
 
-// shouldReenableCN is true when a CN account is disabled but now has credits.
-func shouldReenableCN(disabled bool, cr *creditsSummary) bool {
+// shouldReenable is true when a disabled account (CN or Global) now has credits.
+func shouldReenable(disabled bool, cr *creditsSummary) bool {
 	if !disabled {
 		return false
 	}
@@ -137,6 +138,11 @@ func shouldReenableCN(disabled bool, cr *creditsSummary) bool {
 	}
 	// Known positive remain, or non-exhausted with packages still having room.
 	return cr.TotalRemain > 0
+}
+
+// shouldReenableCN is a compatibility alias for shouldReenable.
+func shouldReenableCN(disabled bool, cr *creditsSummary) bool {
+	return shouldReenable(disabled, cr)
 }
 
 // displayNote builds a one-line note for CPAMP Auth cards.

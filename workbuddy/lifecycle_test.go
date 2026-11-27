@@ -2,10 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 )
@@ -77,10 +81,11 @@ func TestLifecycleActionFor(t *testing.T) {
 		want   lifecycleAction
 	}{
 		{"cn exhausted", "cn", ex, lifecycleDisable},
-		{"global exhausted", "global", ex, lifecycleDelete},
+		{"global exhausted disables instead of deleting", "global", ex, lifecycleDisable},
 		{"cn ok", "cn", ok, lifecycleNone},
 		{"global ok", "global", ok, lifecycleNone},
 		{"unknown", "cn", nil, lifecycleNone},
+		{"global unknown", "global", nil, lifecycleNone},
 	}
 	for _, tc := range cases {
 		if got := lifecycleActionFor(tc.region, tc.cr); got != tc.want {
@@ -89,18 +94,21 @@ func TestLifecycleActionFor(t *testing.T) {
 	}
 }
 
-func TestShouldReenableCN(t *testing.T) {
-	if shouldReenableCN(false, &creditsSummary{TotalRemain: 10}) {
+func TestShouldReenable(t *testing.T) {
+	if shouldReenable(false, &creditsSummary{TotalRemain: 10}) {
 		t.Fatal("enabled account should not reenable")
 	}
-	if shouldReenableCN(true, nil) {
+	if shouldReenable(true, nil) {
 		t.Fatal("unknown credits must not reenable")
 	}
-	if shouldReenableCN(true, &creditsSummary{TotalRemain: 0, TotalUsed: 5}) {
+	if shouldReenable(true, &creditsSummary{TotalRemain: 0, TotalUsed: 5}) {
 		t.Fatal("exhausted must not reenable")
 	}
-	if !shouldReenableCN(true, &creditsSummary{TotalRemain: 3}) {
+	if !shouldReenable(true, &creditsSummary{TotalRemain: 3}) {
 		t.Fatal("disabled + remain should reenable")
+	}
+	if !shouldReenableCN(true, &creditsSummary{TotalRemain: 30}) {
+		t.Fatal("shouldReenableCN alias must match shouldReenable")
 	}
 }
 
@@ -371,13 +379,13 @@ func TestDeleteAuthFileInDir(t *testing.T) {
 }
 
 func TestLifecycleActionFor_IdempotentPolicy(t *testing.T) {
-	// Applying action twice with same inputs must stay disable/delete (not flip).
+	// Applying action twice with same inputs must stay disable (never delete or flip).
 	ex := &creditsSummary{TotalRemain: 0, TotalUsed: 1}
 	if lifecycleActionFor("cn", ex) != lifecycleDisable {
 		t.Fatal("cn")
 	}
-	if lifecycleActionFor("global", ex) != lifecycleDelete {
-		t.Fatal("global")
+	if lifecycleActionFor("global", ex) != lifecycleDisable {
+		t.Fatal("global exhausted must disable, never delete")
 	}
 	// Soft rate limit body never hard-credit alone.
 	if isHardCreditError(429, "too many requests") {
@@ -420,5 +428,203 @@ func TestListEntryMatchesUID(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestReconcileOneAccount_GlobalDisableAndReenable(t *testing.T) {
+	t.Setenv("WORKBUDDY_DATA_DIR", t.TempDir())
+	prevList := lifecycleAuthList
+	prevBundle := lifecycleAuthGetBundle
+	prevPhys := lifecycleAuthGetPhysical
+	prevPersist := lifecycleAuthPersistMigrate
+	t.Cleanup(func() {
+		lifecycleAuthList = prevList
+		lifecycleAuthGetBundle = prevBundle
+		lifecycleAuthGetPhysical = prevPhys
+		lifecycleAuthPersistMigrate = prevPersist
+		lifecycleState.Delete("rec-global-1")
+		accountCache.Delete("rec-global-1")
+		resetAuthCooldown("idx-global-1")
+		resetAuthCooldown("rec-global-1")
+		resetAuthCooldown("workbuddy-global-uid-1.json")
+		resetAuthCooldown("global-uid-1")
+	})
+
+	lifecycleAutoMu.Lock()
+	prevAuto := lifecycleAuto
+	lifecycleAuto = true
+	lifecycleAutoMu.Unlock()
+	t.Cleanup(func() {
+		lifecycleAutoMu.Lock()
+		lifecycleAuto = prevAuto
+		lifecycleAutoMu.Unlock()
+	})
+
+	// Mutable in-memory backing store for the Global account.
+	var mu sync.Mutex
+	currentJSON := []byte(`{"type":"workbuddy","provider":"workbuddy","disabled":false,"auth":{"accessToken":"at","refreshToken":"rt","domain":"https://www.codebuddy.ai"},"account":{"uid":"global-uid-1","nickname":"IntlUser"}}`)
+	var saves int
+
+	lifecycleAuthGetPhysical = func(authIndex string) (*hostAuthPhysical, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		raw := append([]byte(nil), currentJSON...)
+		return &hostAuthPhysical{
+			AuthIndex: authIndex,
+			Name:      "workbuddy-global-uid-1.json",
+			Path:      "/auths/workbuddy-global-uid-1.json",
+			JSON:      raw,
+			Disabled:  parseDisabledFromAuthJSON(raw),
+		}, nil
+	}
+	lifecycleAuthGetBundle = func(authIndex string) (*storedAuth, *hostAuthPhysical, error) {
+		phys, err := lifecycleAuthGetPhysical(authIndex)
+		if err != nil {
+			return nil, nil, err
+		}
+		sa, err := parseStored(phys.JSON)
+		return sa, phys, err
+	}
+	lifecycleAuthPersistMigrate = func(name, path, legacyPath string, raw []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		currentJSON = append([]byte(nil), raw...)
+		saves++
+		return nil
+	}
+
+	var remain int64 = 0
+	var used int64 = 30
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		rem, u := remain, used
+		mu.Unlock()
+		switch {
+		case strings.Contains(r.URL.Path, "get-user-resource"):
+			resp := map[string]any{
+				"code": 0,
+				"msg":  "OK",
+				"data": map[string]any{
+					"Response": map[string]any{
+						"Data": map[string]any{
+							"TotalCount":  1,
+							"TotalDosage": rem + u,
+							"Accounts": []map[string]any{
+								{
+									"PackageName":    "Bonus Pack",
+									"CapacityRemain": rem,
+									"CapacityUsed":   u,
+									"CapacitySize":   rem + u,
+								},
+							},
+						},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case strings.Contains(r.URL.Path, "heatmap"):
+			_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"cells":[{"date":"2026-11-27","score":2}]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{}}`))
+		}
+	}))
+	defer srv.Close()
+	restoreGlobal := setBillingBaseGlobal(srv.URL)
+	defer restoreGlobal()
+
+	// Step 1: Global account exhausted -> must disable (never delete).
+	act, err := reconcileOneAccount("idx-global-1", "rec-global-1", true)
+	if err != nil {
+		t.Fatalf("exhausted reconcile err: %v", err)
+	}
+	if act != lifecycleDisable {
+		t.Fatalf("exhausted Global action = %v, want %v", act, lifecycleDisable)
+	}
+	if !parseDisabledFromAuthJSON(currentJSON) {
+		t.Fatalf("exhausted Global account should be persisted disabled=true, got %s", currentJSON)
+	}
+	if saves == 0 {
+		t.Fatal("expected disabled state to be persisted")
+	}
+
+	// Step 2: Still exhausted while disabled -> stays disabled (no-op).
+	act, err = reconcileOneAccount("idx-global-1", "rec-global-1", true)
+	if err != nil {
+		t.Fatalf("still-exhausted reconcile err: %v", err)
+	}
+	if act != lifecycleNone {
+		t.Fatalf("still-exhausted disabled Global action = %v, want %v", act, lifecycleNone)
+	}
+	if !parseDisabledFromAuthJSON(currentJSON) {
+		t.Fatalf("account must remain disabled while exhausted, got %s", currentJSON)
+	}
+
+	// Step 3: Next-day 30-credit daily bonus arrives -> automatically re-enables and clears cooldown.
+	markAuthCooldownReason("global-uid-1", time.Now().Add(30*time.Minute), "credits_exhausted")
+	mu.Lock()
+	remain = 30
+	mu.Unlock()
+	lifecycleState.Delete("rec-global-1")
+
+	act, err = reconcileOneAccount("idx-global-1", "rec-global-1", true)
+	if err != nil {
+		t.Fatalf("recovery reconcile err: %v", err)
+	}
+	if act != lifecycleReenable {
+		t.Fatalf("recovered Global action = %v, want %v", act, lifecycleReenable)
+	}
+	if parseDisabledFromAuthJSON(currentJSON) {
+		t.Fatalf("recovered Global account should be disabled=false, got %s", currentJSON)
+	}
+	if isAuthOnCooldown("global-uid-1") {
+		t.Fatal("stale exhaustion cooldown should be cleared on re-enable")
+	}
+}
+
+func TestReconcileGlobalAccounts_OnlyTargetsGlobal(t *testing.T) {
+	prevList := lifecycleAuthList
+	prevBundle := lifecycleAuthGetBundle
+	t.Cleanup(func() {
+		lifecycleAuthList = prevList
+		lifecycleAuthGetBundle = prevBundle
+	})
+
+	lifecycleAutoMu.Lock()
+	prevAuto := lifecycleAuto
+	lifecycleAuto = true
+	lifecycleAutoMu.Unlock()
+	t.Cleanup(func() {
+		lifecycleAutoMu.Lock()
+		lifecycleAuto = prevAuto
+		lifecycleAutoMu.Unlock()
+	})
+
+	lifecycleAuthList = func() ([]pluginapi.HostAuthFileEntry, error) {
+		return []pluginapi.HostAuthFileEntry{
+			{AuthIndex: "idx-cn", ID: "id-cn", Name: "workbuddy-cn.json"},
+			{AuthIndex: "idx-global", ID: "id-global", Name: "workbuddy-global.json"},
+		}, nil
+	}
+
+	var mu sync.Mutex
+	touched := make([]string, 0, 2)
+	lifecycleAuthGetBundle = func(authIndex string) (*storedAuth, *hostAuthPhysical, error) {
+		mu.Lock()
+		touched = append(touched, authIndex)
+		mu.Unlock()
+		return nil, nil, os.ErrNotExist
+	}
+
+	sum := &dailyBonusSummary{
+		Results: []dailyBonusRow{
+			{AuthIndex: "idx-cn", Region: "cn", Status: "skipped"},
+			{AuthIndex: "idx-global", Region: "global", Status: "already-lit"},
+		},
+	}
+	reconcileGlobalAccounts(sum)
+
+	if len(touched) != 1 || touched[0] != "idx-global" {
+		t.Fatalf("reconcileGlobalAccounts touched %v, want [idx-global]", touched)
 	}
 }

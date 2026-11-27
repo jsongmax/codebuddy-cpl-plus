@@ -186,8 +186,8 @@ curl -s -X POST 'https://www.codebuddy.ai/v2/billing/meter/get-user-resource' \
 管理中心 → **配置面板 → 高级 → 第三方插件源**，填入以下任一地址：
 
 ```
-https://github.com/zidanefaqih/codebuddy-intl-cpa/releases/latest/download/registry.json
-https://raw.githubusercontent.com/zidanefaqih/codebuddy-intl-cpa/main/registry.json
+https://github.com/jsongmax/codebuddy-cpl-plus/releases/latest/download/registry.json
+https://raw.githubusercontent.com/jsongmax/codebuddy-cpl-plus/main/registry.json
 ```
 
 随发行包附带的副本由 CI 打标，始终对应最新发布的版本；`main` 分支的副本也会在发布时同步更新。
@@ -198,7 +198,7 @@ https://raw.githubusercontent.com/zidanefaqih/codebuddy-intl-cpa/main/registry.j
 plugins:
   enabled: true
   store-sources:
-    - https://raw.githubusercontent.com/zidanefaqih/codebuddy-intl-cpa/main/registry.json
+    - https://raw.githubusercontent.com/jsongmax/codebuddy-cpl-plus/main/registry.json
 ```
 
 > ⚠️ **自行编译的情况：** 通过商店安装会把版本记录在 `store:` 下，宿主随后会移除该插件的其他库文件，包括手工编译的 `.so`。请另开一个宿主或容器来测试商店安装路径。

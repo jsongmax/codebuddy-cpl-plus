@@ -1,14 +1,14 @@
 // lifecycle.go implements credit-based auth lifecycle for workbuddy:
-//   - CN exhausted  → disable auth file (disabled:true), re-enable after check-in when credits return
-//   - Global exhausted → delete auth file (one-shot quota)
-//   - Unknown credits → no-op (never mis-kill)
+//   - CN exhausted     → disable auth file (disabled:true), re-enable after check-in restores credits
+//   - Global exhausted → disable auth file (disabled:true), re-enable once credits return (e.g. daily 30-credit bonus)
+//   - Never auto-delete auth files on credit exhaustion
+//   - Unknown credits  → no-op (never mis-disable)
 //   - Hard credit errors from executor → reconcileByUID rechecks credits then applies policy
-//   - Soft rate limits → do not delete Global
+//   - Soft rate limits → do not disable accounts
 package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +19,12 @@ import (
 var (
 	lifecycleState   sync.Map // auth_id (auth.ID) -> lifecycleStateEntry
 	lifecycleSaveTTL = 30 * time.Second
+
+	// Testable hooks for host auth I/O. Production always uses hostAuth*.
+	lifecycleAuthList           = hostAuthList
+	lifecycleAuthGetBundle      = hostAuthGetBundle
+	lifecycleAuthGetPhysical    = hostAuthGetPhysical
+	lifecycleAuthPersistMigrate = hostAuthPersistMigrate
 )
 
 type lifecycleStateEntry struct {
@@ -67,7 +73,7 @@ func pruneLifecycleState() {
 	})
 }
 
-// disableAuth writes disabled:true for a CN (or fallback) account.
+// disableAuth writes disabled:true for an exhausted CN or Global account.
 func disableAuth(authIndex, authID string, sa *storedAuth, cr *creditsSummary, reason string) error {
 	unlock := lockAuthMutation(authIndex, authID)
 	defer unlock()
@@ -85,7 +91,7 @@ func disableAuth(authIndex, authID string, sa *storedAuth, cr *creditsSummary, r
 	// Prefer live physical file to preserve any extra fields if present. A
 	// failed physical read is not safe to treat as an empty file: saving the
 	// caller snapshot could overwrite newer tokens or host metadata.
-	phys, err := hostAuthGetPhysical(authIndex)
+	phys, err := lifecycleAuthGetPhysical(authIndex)
 	if err != nil {
 		return fmt.Errorf("get physical auth: %w", err)
 	}
@@ -110,7 +116,7 @@ func disableAuth(authIndex, authID string, sa *storedAuth, cr *creditsSummary, r
 	if err != nil {
 		return err
 	}
-	if err := hostAuthPersistMigrate(name, path, legacyPath, raw); err != nil {
+	if err := lifecycleAuthPersistMigrate(name, path, legacyPath, raw); err != nil {
 		return err
 	}
 	rememberLifecycleState(authID, true, note)
@@ -118,19 +124,19 @@ func disableAuth(authIndex, authID string, sa *storedAuth, cr *creditsSummary, r
 	return nil
 }
 
-// reenableAuth writes disabled:false when CN has credits again.
+// reenableAuth writes disabled:false when a CN or Global account has credits again.
 func reenableAuth(authIndex, authID string, sa *storedAuth, cr *creditsSummary) error {
 	unlock := lockAuthMutation(authIndex, authID)
 	defer unlock()
 
-	if !shouldReenableCN(true, cr) {
+	if !shouldReenable(true, cr) {
 		return nil
 	}
 	note := displayNote(sa, cr, false)
 	if lifecycleStateUnchanged(authID, false, note) {
 		return nil
 	}
-	phys, err := hostAuthGetPhysical(authIndex)
+	phys, err := lifecycleAuthGetPhysical(authIndex)
 	if err != nil {
 		return fmt.Errorf("get physical auth: %w", err)
 	}
@@ -144,95 +150,20 @@ func reenableAuth(authIndex, authID string, sa *storedAuth, cr *creditsSummary) 
 	if err != nil {
 		return err
 	}
-	if err := hostAuthPersistMigrate(name, path, legacyPath, raw); err != nil {
+	if err := lifecycleAuthPersistMigrate(name, path, legacyPath, raw); err != nil {
 		return err
 	}
 	rememberLifecycleState(authID, false, note)
 	accountCache.Delete(authID)
-	return nil
-}
-
-// deleteAuth removes Global exhausted credentials from disk.
-func deleteAuth(authIndex, authID string, sa *storedAuth) error {
-	unlock := lockAuthMutation(authIndex, authID)
-	defer unlock()
-
-	phys, err := hostAuthGetPhysical(authIndex)
-	if err != nil {
-		return err
-	}
-	path := strings.TrimSpace(phys.Path)
-	if path == "" {
-		// Try to reconstruct path from peer workbuddy files' directory + canonical name.
-		name := authFileNameFor(sa)
-		if phys.Name != "" && !isLegacyWorkbuddyAuthName(phys.Name) {
-			name = phys.Name
-		} else if strings.TrimSpace(phys.Name) != "" && isLegacyWorkbuddyAuthName(phys.Name) {
-			name = authFileNameFor(sa)
-		}
-		if dir := peerAuthDir(); dir != "" && name != "" {
-			candidate := filepath.Join(dir, name)
-			if isSafeWorkbuddyAuthPath(candidate) {
-				path = candidate
-			}
-		}
-	}
-	if path == "" {
-		// Last resort: disable instead of silent no-op (never invent a random path).
-		note := displayNote(sa, nil, true) + " · 应删除但无 path"
-		var raw []byte
-		var berr error
-		if phys != nil {
-			raw, berr = buildAuthFileJSONPreserving(phys, sa, true, note, nil)
-		} else {
-			raw, berr = buildAuthFileJSON(sa, true, note, nil)
-		}
-		if berr != nil {
-			return fmt.Errorf("no path and build failed: %w", berr)
-		}
-		name := authFileNameFor(sa)
-		if phys.Name != "" && !isLegacyWorkbuddyAuthName(phys.Name) {
-			name = phys.Name
-		}
-		if err := hostAuthPersistMigrate(name, "", "", raw); err != nil {
-			return err
-		}
-		rememberLifecycleState(authID, true, note)
-		accountCache.Delete(authID)
-		return nil
-	}
-	if err := deleteAuthFileInDir(path, filepath.Dir(path)); err != nil {
-		return err
-	}
-	// Also remove legacy workbuddy.json if this UID was dual-named historically.
+	// Clear any stale in-memory exhaustion cooldown so the re-enabled account
+	// can serve traffic immediately without waiting for the 30m backoff.
+	resetAuthCooldown(authIndex)
+	resetAuthCooldown(authID)
+	resetAuthCooldown(name)
 	if sa != nil && strings.TrimSpace(sa.Account.UID) != "" {
-		if dir := filepath.Dir(path); dir != "" {
-			legacy := filepath.Join(dir, authFileName)
-			// A-36: same path safety as primary deleteAuthFileInDir.
-			if isLegacyWorkbuddyAuthName(filepath.Base(legacy)) {
-				_ = deleteAuthFileInDir(legacy, dir)
-			}
-		}
+		resetAuthCooldown(sa.Account.UID)
 	}
-	lifecycleState.Delete(authID)
-	accountCache.Delete(authID)
 	return nil
-}
-
-// peerAuthDir returns the directory of any workbuddy auth file known to the host.
-// Uses HostAuthFileEntry.Path from the list response (A-38: was N+1 — list + getPhysical per file).
-func peerAuthDir() string {
-	files, err := hostAuthList()
-	if err != nil {
-		return ""
-	}
-	for _, f := range files {
-		p := strings.TrimSpace(f.Path)
-		if p != "" {
-			return filepath.Dir(p)
-		}
-	}
-	return ""
 }
 
 // syncAuthNote writes note without changing disabled state.
@@ -246,7 +177,7 @@ func syncAuthNote(authIndex, authID string, sa *storedAuth, cr *creditsSummary, 
 	}
 	unlock := lockAuthMutation(authIndex, authID)
 	defer unlock()
-	phys, err := hostAuthGetPhysical(authIndex)
+	phys, err := lifecycleAuthGetPhysical(authIndex)
 	if err != nil {
 		return fmt.Errorf("get physical auth: %w", err)
 	}
@@ -266,7 +197,7 @@ func syncAuthNote(authIndex, authID string, sa *storedAuth, cr *creditsSummary, 
 	if err != nil {
 		return err
 	}
-	if err := hostAuthPersistMigrate(name, path, legacyPath, raw); err != nil {
+	if err := lifecycleAuthPersistMigrate(name, path, legacyPath, raw); err != nil {
 		return err
 	}
 	rememberLifecycleState(authID, disabled, note)
@@ -283,7 +214,7 @@ func reconcileOneAccount(authIndex, authID string, force bool) (action lifecycle
 	}
 	// Single host.auth.get (A-19): previous hostAuthGet + hostAuthGetPhysical
 	// doubled RPC on every reconcile tick (21 accounts × 2).
-	sa, phys, err := hostAuthGetBundle(authIndex)
+	sa, phys, err := lifecycleAuthGetBundle(authIndex)
 	if err != nil {
 		return lifecycleNone, err
 	}
@@ -316,8 +247,8 @@ func reconcileOneAccount(authIndex, authID string, force bool) (action lifecycle
 	}
 
 	region := accountRegion(sa)
-	if region == "cn" && disabled {
-		if shouldReenableCN(true, cr) {
+	if disabled {
+		if shouldReenable(true, cr) {
 			if err := reenableAuth(authIndex, authID, sa, cr); err != nil {
 				return lifecycleReenable, err
 			}
@@ -330,17 +261,7 @@ func reconcileOneAccount(authIndex, authID string, force bool) (action lifecycle
 
 	act := lifecycleActionFor(region, cr)
 	switch act {
-	case lifecycleDelete:
-		// P1-4: confirm before deleting a Global account — a transient 402
-		// from the upstream billing API could otherwise cause an irreversible
-		// delete. Re-fetch credits once more; only proceed if still exhausted.
-		cr2, err2 := fetchUserResource(sa)
-		if err2 != nil || !isCreditsExhausted(cr2) {
-			// Credits may have recovered (or fetch failed) — don't delete.
-			return lifecycleNone, nil
-		}
-		return lifecycleDelete, deleteAuth(authIndex, authID, sa)
-	case lifecycleDisable:
+	case lifecycleDisable, lifecycleDelete:
 		return lifecycleDisable, disableAuth(authIndex, authID, sa, cr, "耗尽")
 	default:
 		// healthy: keep note fresh (throttled)
@@ -354,7 +275,7 @@ func reconcileAllAccounts(force bool) []map[string]any {
 	if !lifecycleEnabled() {
 		return nil
 	}
-	files, err := hostAuthList()
+	files, err := lifecycleAuthList()
 	if err != nil {
 		return []map[string]any{{"error": err.Error()}}
 	}
@@ -370,6 +291,51 @@ func reconcileAllAccounts(force bool) []map[string]any {
 		}
 	}
 	return out
+}
+
+// reconcileGlobalAccounts reconciles Global accounts after a scheduled daily
+// bonus run so exhausted accounts are disabled and accounts whose 30-credit
+// daily bonus has arrived are re-enabled promptly.
+func reconcileGlobalAccounts(sum *dailyBonusSummary) {
+	if !lifecycleEnabled() {
+		return
+	}
+	files, err := lifecycleAuthList()
+	if err != nil {
+		return
+	}
+	var targets []pluginapi.HostAuthFileEntry
+	if sum != nil && len(sum.Results) > 0 {
+		globalIdx := make(map[string]struct{}, len(sum.Results))
+		for _, row := range sum.Results {
+			if row.Region == "global" && row.AuthIndex != "" {
+				globalIdx[row.AuthIndex] = struct{}{}
+			}
+		}
+		for _, f := range files {
+			if _, ok := globalIdx[f.AuthIndex]; ok {
+				targets = append(targets, f)
+			}
+		}
+	} else {
+		targets = files
+	}
+	if len(targets) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for _, f := range targets {
+		f := f
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			_, _ = reconcileOneAccount(f.AuthIndex, f.ID, true)
+		}()
+	}
+	wg.Wait()
 }
 
 // resolveAuthIndexAndID maps executor AuthID (index, file id, or account UID)
