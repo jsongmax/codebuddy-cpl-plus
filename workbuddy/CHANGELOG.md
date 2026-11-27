@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.10.1
+
+### Global accounts are disabled instead of deleted when credits are exhausted
+
+- Exhausted Global accounts are now disabled (`disabled: true`) rather than
+  deleted from disk, keeping credentials intact so they continue receiving the
+  daily 30-credit growth bonus and token keepalive refreshes.
+- Automatic re-enable now applies to both CN and Global accounts: once a
+  disabled account has positive credits again (`TotalRemain > 0`), lifecycle
+  reconciliation re-enables it (`disabled: false`) and clears any stale
+  in-memory `credits_exhausted` cooldown so traffic can resume immediately.
+- Scheduled Global daily bonus runs (`08:00/12:00/16:00/20:00`) now also
+  trigger Global lifecycle reconciliation when `lifecycle_auto` is enabled, so
+  disabled Global accounts recover promptly after the next-day 30-credit bonus
+  arrives.
+
+### Fork metadata and update source updated for `jsongmax/codebuddy-cpl-plus`
+
+- Updated plugin registry metadata, update-check URL, panel release links, and
+  documentation to point to `jsongmax/codebuddy-cpl-plus` while preserving the
+  internal `workbuddy` plugin ID for drop-in compatibility.
+
 ## 0.10.0
 
 ### Global traffic can move to the other Intl host when `codebuddy.ai` is blocked (issue #14)
